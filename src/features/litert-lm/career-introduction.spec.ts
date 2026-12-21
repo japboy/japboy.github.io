@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import type { Conversation, ConversationConfig, Engine, Message } from "@litert-lm/core";
+import { SamplerType } from "@litert-lm/core";
 import { describe, it } from "vitest";
 import { parse } from "yaml";
 
@@ -35,14 +36,14 @@ const englishVisitorContext = createCareerIntroductionVisitorContext("en-US", 0)
 interface ConversationDouble {
   conversation: Conversation;
   getCancelCount: () => number;
-  getDeleteCount: () => number;
+  getCloseCount: () => number;
   getOutputModes: () => readonly ("complete" | "streaming")[];
   getPrompt: () => string | undefined;
 }
 
 const createConversationDouble = (chunks: string[]): ConversationDouble => {
   let cancelCount = 0;
-  let deleteCount = 0;
+  let closeCount = 0;
   const outputModes: ("complete" | "streaming")[] = [];
   let prompt: string | undefined;
 
@@ -50,8 +51,8 @@ const createConversationDouble = (chunks: string[]): ConversationDouble => {
     cancel() {
       cancelCount += 1;
     },
-    async delete() {
-      deleteCount += 1;
+    async close() {
+      closeCount += 1;
     },
     async sendMessage(message: string) {
       prompt = message;
@@ -62,7 +63,7 @@ const createConversationDouble = (chunks: string[]): ConversationDouble => {
         role: "assistant",
       } satisfies Message;
     },
-    sendMessageStreaming(message: string) {
+    sendMessageStream(message: string) {
       prompt = message;
       outputModes.push("streaming");
 
@@ -79,15 +80,12 @@ const createConversationDouble = (chunks: string[]): ConversationDouble => {
         },
       });
     },
-  } as Pick<
-    Conversation,
-    "cancel" | "delete" | "sendMessage" | "sendMessageStreaming"
-  > as Conversation;
+  } as Pick<Conversation, "cancel" | "close" | "sendMessage" | "sendMessageStream"> as Conversation;
 
   return {
     conversation,
     getCancelCount: () => cancelCount,
-    getDeleteCount: () => deleteCount,
+    getCloseCount: () => closeCount,
     getOutputModes: () => outputModes,
     getPrompt: () => prompt,
   };
@@ -287,29 +285,26 @@ describe("career introduction", () => {
       doubles[0].getPrompt() ?? "",
       /never begin a point that cannot be completed within the output limit/,
     );
-    assert.equal(configuration?.sessionConfig?.samplerParams?.type, 3);
+    assert.equal(configuration?.samplerConfig?.type, SamplerType.GREEDY);
     assert.deepEqual(
       doubles.flatMap((double) => double.getOutputModes()),
       ["streaming", "streaming"],
     );
+    assert.match(String(configuration?.systemMessage), /Obey the MANDATORY OUTPUT LANGUAGE/);
     assert.match(
-      String(configuration?.preface?.messages?.[0]?.content),
-      /Obey the MANDATORY OUTPUT LANGUAGE/,
-    );
-    assert.match(
-      String(configuration?.preface?.messages?.[0]?.content),
+      String(configuration?.systemMessage),
       /never default to English merely because the instructions or CV source are written in English/,
     );
     assert.match(
-      String(configuration?.preface?.messages?.[0]?.content),
+      String(configuration?.systemMessage),
       /omit source details instead of truncating a thought/,
     );
     assert.match(doubles[0].getPrompt() ?? "", /Web Frontend Architect \/ Designer/);
     assert.match(doubles[0].getPrompt() ?? "", /"visitDuration":"15 seconds"/);
     assert.match(doubles[1].getPrompt() ?? "", /Semantic and SEO-aware implementation/);
     assert.match(doubles[1].getPrompt() ?? "", /"visitDuration":"1 minute 15 seconds"/);
-    assert.equal(doubles[0].getDeleteCount(), 1);
-    assert.equal(doubles[1].getDeleteCount(), 1);
+    assert.equal(doubles[0].getCloseCount(), 1);
+    assert.equal(doubles[1].getCloseCount(), 1);
   });
 
   it("waits for visibility before the initial generation", async () => {
@@ -348,7 +343,7 @@ describe("career introduction", () => {
     assert.deepEqual(await run, { status: "cancelled" });
     assert.equal(createCount, 1);
     assert.equal(double.getCancelCount(), 0);
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("uses LiteRT-LM's complete response API without publishing partial text", async () => {
@@ -381,7 +376,7 @@ describe("career introduction", () => {
     assert.deepEqual(double.getOutputModes(), ["complete"]);
     assert.deepEqual(generatingTexts, [""]);
     assert.equal(completedText, "Complete introduction.");
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("preserves the result when hidden during generation and pauses before the repeat timer", async () => {
@@ -420,7 +415,7 @@ describe("career introduction", () => {
       topic: "profile",
     });
     assert.equal(double.getCancelCount(), 0);
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("resumes a paused repeat timer from its remaining duration", async () => {
@@ -473,7 +468,7 @@ describe("career introduction", () => {
     assert.deepEqual(await run, { status: "cancelled" });
     assert.deepEqual(delays, [careerIntroductionRepeatDelayMs, 4_500]);
     assert.equal(double.getCancelCount(), 0);
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("retries an incomplete response once with a smaller deterministic content budget", async () => {
@@ -511,8 +506,8 @@ describe("career introduction", () => {
     assert.doesNotMatch(doubles[0].getPrompt() ?? "", /RECOVERY OUTPUT/);
     assert.match(doubles[1].getPrompt() ?? "", /RECOVERY OUTPUT/);
     assert.match(doubles[1].getPrompt() ?? "", /exactly one supporting fact/);
-    assert.equal(doubles[0].getDeleteCount(), 1);
-    assert.equal(doubles[1].getDeleteCount(), 1);
+    assert.equal(doubles[0].getCloseCount(), 1);
+    assert.equal(doubles[1].getCloseCount(), 1);
   });
 
   it("fails repeated incomplete responses after the finite retry limit", async () => {
@@ -538,7 +533,7 @@ describe("career introduction", () => {
     assert.equal(result.status, "failed");
     assert.match(result.status === "failed" ? result.error.message : "", /incomplete.*2 attempts/);
     assert.equal(createCount, careerIntroductionMaxGenerationAttempts);
-    assert.ok(doubles.every((double) => double.getDeleteCount() === 1));
+    assert.ok(doubles.every((double) => double.getCloseCount() === 1));
   });
 
   it("fails empty model output explicitly and keeps cleanup deterministic", async () => {
@@ -558,7 +553,7 @@ describe("career introduction", () => {
       result.status === "failed" ? result.error.message : "",
       /empty career introduction/,
     );
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("cancels generation after a streamed chunk", async () => {
@@ -580,7 +575,7 @@ describe("career introduction", () => {
 
     assert.deepEqual(await controller.start(), { status: "cancelled" });
     assert.equal(double.getCancelCount(), 1);
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 
   it("aborts the randomized wait without leaving a live timer", async () => {
@@ -602,6 +597,6 @@ describe("career introduction", () => {
 
     assert.deepEqual(await controller.start(), { status: "cancelled" });
     assert.equal(double.getCancelCount(), 0);
-    assert.equal(double.getDeleteCount(), 1);
+    assert.equal(double.getCloseCount(), 1);
   });
 });

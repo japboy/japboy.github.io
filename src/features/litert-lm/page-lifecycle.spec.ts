@@ -21,8 +21,8 @@ const fixture = () => {
     session: LiteRtLmPageSession;
   }[] = [];
   const engine = {
-    delete: async () => {
-      events.push("engine deleted");
+    close: async () => {
+      events.push("engine closed");
     },
   } as unknown as Engine;
   const runtime = new LiteRtLmController({
@@ -73,10 +73,10 @@ describe("LiteRtLmPageLifecycle", () => {
     const disposed = lifecycle.hide(false);
     sessions[2]!.completion.resolve();
     await disposed;
-    assert.equal(events.at(-1), "engine deleted");
+    assert.equal(events.at(-1), "engine closed");
   });
 
-  it("never revives a disposed page and deletes the engine after the session", async () => {
+  it("never revives a disposed page and closes the engine after the session", async () => {
     const { lifecycle, events, sessions } = fixture();
     await lifecycle.show();
     const disposed = lifecycle.hide(false);
@@ -85,7 +85,7 @@ describe("LiteRtLmPageLifecycle", () => {
     sessions[0]!.completion.resolve();
     await Promise.all([disposed, shown, lifecycle.hide(false)]);
     assert.equal(lifecycle.state, "disposed");
-    assert.deepEqual(events, ["start 0", "cancel 0", "dispose 0", "engine deleted"]);
+    assert.deepEqual(events, ["start 0", "cancel 0", "dispose 0", "engine closed"]);
   });
 
   it("does not start a session when hidden during async session preparation", async () => {
@@ -111,13 +111,13 @@ describe("LiteRtLmPageLifecycle", () => {
 
   it("releases late engines without starting generation after exit during loading", async () => {
     const loading = deferred<Engine>();
-    const entered = deferred<void>();
-    let deletions = 0;
+    const entered = deferred<AbortSignal>();
+    let closeCount = 0;
     let sessions = 0;
     const runtime = new LiteRtLmController({
       detectSupport: async () => ({ supported: true }),
-      loadEngine: () => {
-        entered.resolve();
+      loadEngine: ({ signal }) => {
+        entered.resolve(signal);
         return loading.promise;
       },
     });
@@ -130,17 +130,19 @@ describe("LiteRtLmPageLifecycle", () => {
       () => assert.fail("unexpected failure"),
     );
     const shown = lifecycle.show();
-    await entered.promise;
+    const signal = await entered.promise;
+    assert.equal(signal.aborted, false);
     const disposed = lifecycle.hide(false);
+    assert.equal(signal.aborted, true);
     loading.resolve({
-      delete: async () => {
-        deletions += 1;
+      close: async () => {
+        closeCount += 1;
       },
     } as unknown as Engine);
     await Promise.all([shown, disposed]);
     assert.equal(runtime.state.status, "disposed");
     assert.equal(runtime.engine, undefined);
-    assert.equal(deletions, 1);
+    assert.equal(closeCount, 1);
     assert.equal(sessions, 0);
   });
 
@@ -163,6 +165,6 @@ describe("LiteRtLmPageLifecycle", () => {
     assert.equal(attempts, 1);
     await lifecycle.hide(false);
     assert.equal(lifecycle.state, "disposed");
-    assert.deepEqual(events, ["failure", "engine deleted"]);
+    assert.deepEqual(events, ["failure", "engine closed"]);
   });
 });

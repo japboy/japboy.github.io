@@ -192,8 +192,8 @@ importers:
         specifier: 1.1.8
         version: 1.1.8
       '@litert-lm/core':
-        specifier: 0.20.1
-        version: 0.20.1
+        specifier: 0.21.0
+        version: 0.21.0
       lit:
         specifier: 3.3.3
         version: 3.3.3
@@ -432,8 +432,8 @@ packages:
   '@lit/reactive-element@2.1.2':
     resolution: {integrity: sha512-pbCDiVMnne1lYUIaYNN5wrwQXDtHaYtg7YEFPeW+hws6U47WeFvISGUWekPGKWOP1ygrs0ef0o1VJMk1exos5A==}
 
-  '@litert-lm/core@0.20.1':
-    resolution: {integrity: sha512-zg6vqO8ZFnHj9zlmy0mJCbeKqG8qGgVePJ2DH755v0QRu4wt0jIs3asAb9qmyovFjh8vWOBRMIfT6Eb+1BgLUw==}
+  '@litert-lm/core@0.21.0':
+    resolution: {integrity: sha512-M/iVJujd5lLngyQ2cjhsA381Ooyax3IUQWn6Ec0bs5EOIHg0vt5/TPDCErcSQv3CClhvMz197McTbhUNkShc2w==}
 
   '@litertjs/utils@2.6.0':
     resolution: {integrity: sha512-eQCk6M2AadRXhPqVn0ax8g9Dgw790Q2cBXfkivBiuSWTUra68KSacglfdok96yKyxHcCDhQnm0wk+xLfNNIX3A==}
@@ -1539,7 +1539,7 @@ snapshots:
     dependencies:
       '@lit-labs/ssr-dom-shim': 1.6.0
 
-  '@litert-lm/core@0.20.1':
+  '@litert-lm/core@0.21.0':
     dependencies:
       '@litertjs/utils': 2.6.0
 

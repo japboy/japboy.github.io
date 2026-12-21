@@ -397,8 +397,7 @@ export default class XPortrait extends LitElement {
     `,
   ];
 
-  private gravatarHash: string = "8ee46c5a47f14df0c4bed462c7688bae333a1551320ef334a8367f9f071cd28f";
-  private gravatarUrl: string = `https://www.gravatar.com/avatar/${this.gravatarHash}?s=200`;
+  private gravatarUrl: string = `https://gravatar.com/avatar/${import.meta.env.VITE_GRAVATAR_HASH}?s=200`;
 
   @property({ type: Boolean })
   greeted: boolean = false;

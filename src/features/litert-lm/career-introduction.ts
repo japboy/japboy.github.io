@@ -1,10 +1,4 @@
-import type {
-  Conversation,
-  ConversationConfig,
-  Engine,
-  Message,
-  SamplerParameters,
-} from "@litert-lm/core";
+import type { Conversation, ConversationConfig, Engine, Message } from "@litert-lm/core";
 
 import {
   selectRandomCareerIntroductionTopic,
@@ -12,6 +6,7 @@ import {
   type CareerIntroductionTopicKind,
 } from "../../data/career-introduction-topic.js";
 import type { CvData, CvOrganization } from "../../data/cv.js";
+import { loadGreedySamplerType } from "./controller.js";
 
 export type CareerIntroductionState =
   | { status: "idle" }
@@ -88,26 +83,8 @@ export const createRandomizedCareerIntroductionDelayMs = (
   return repeatDelayMs + Math.floor(sample * (repeatJitterMs * 2 + 1)) - repeatJitterMs;
 };
 
-// Mirrors SamplerType.GREEDY without a runtime import that would bypass capability-gated loading.
-const greedySamplerType = 3 satisfies SamplerParameters["type"];
-
-const conversationConfiguration = {
-  preface: {
-    messages: [
-      {
-        content:
-          "You write factual first-person portfolio introductions. Obey the MANDATORY OUTPUT LANGUAGE in the user prompt: every sentence must use that language, and you must never default to English merely because the instructions or CV source are written in English. Translate the supplied CV facts into the mandatory language while preserving proper nouns where appropriate. Use only public CV facts supplied by the user. Visitor context controls tone only; it is not a factual source. Do not infer current employment, clients, achievements, locations, or dates. Finish every response with complete sentences inside the output budget; omit source details instead of truncating a thought. Return plain text without a heading, Markdown, bullets, or quotation marks.",
-        role: "system",
-      },
-    ],
-  },
-  sessionConfig: {
-    maxOutputTokens: careerIntroductionMaxOutputTokens,
-    samplerParams: {
-      type: greedySamplerType,
-    },
-  },
-} as const satisfies ConversationConfig;
+const careerIntroductionSystemMessage =
+  "You write factual first-person portfolio introductions. Obey the MANDATORY OUTPUT LANGUAGE in the user prompt: every sentence must use that language, and you must never default to English merely because the instructions or CV source are written in English. Translate the supplied CV facts into the mandatory language while preserving proper nouns where appropriate. Use only public CV facts supplied by the user. Visitor context controls tone only; it is not a factual source. Do not infer current employment, clients, achievements, locations, or dates. Finish every response with complete sentences inside the output budget; omit source details instead of truncating a thought. Return plain text without a heading, Markdown, bullets, or quotation marks.";
 
 export const createGeneralNounPhraseFromSlug = (slug: string): string => {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) {
@@ -604,10 +581,19 @@ export class CareerIntroductionController {
     generationAttempt: number,
   ): Promise<string | undefined> {
     let conversation: Conversation | undefined;
-    let deletionAttempted = false;
+    let closeAttempted = false;
 
     try {
-      conversation = await this.#engine.createConversation(conversationConfiguration);
+      const type = await loadGreedySamplerType();
+      if (this.#isCancelled()) {
+        return undefined;
+      }
+
+      conversation = await this.#engine.createConversation({
+        systemMessage: careerIntroductionSystemMessage,
+        samplerConfig: { type },
+        sessionConfig: { maxOutputTokens: careerIntroductionMaxOutputTokens },
+      } satisfies ConversationConfig);
       this.#conversation = conversation;
 
       if (this.#isCancelled()) {
@@ -630,7 +616,7 @@ export class CareerIntroductionController {
           generatedText = getText(await conversation.sendMessage(prompt));
           break;
         case "streaming":
-          for await (const chunk of conversation.sendMessageStreaming(prompt)) {
+          for await (const chunk of conversation.sendMessageStream(prompt)) {
             if (this.#isCancelled()) {
               break;
             }
@@ -659,8 +645,8 @@ export class CareerIntroductionController {
         throw new Error("LiteRT-LM returned an empty career introduction");
       }
 
-      deletionAttempted = true;
-      await conversation.delete();
+      closeAttempted = true;
+      await conversation.close();
       conversation = undefined;
       this.#conversation = undefined;
 
@@ -668,9 +654,9 @@ export class CareerIntroductionController {
     } finally {
       this.#conversation = undefined;
 
-      if (conversation !== undefined && !deletionAttempted) {
+      if (conversation !== undefined && !closeAttempted) {
         try {
-          await conversation.delete();
+          await conversation.close();
         } catch {
           // Preserve the generation or cancellation result when best-effort cleanup fails.
         }

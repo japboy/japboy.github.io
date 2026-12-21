@@ -37,7 +37,7 @@ stateDiagram-v2
   ready --> disposed: page discarded
   idle --> disposed: page discarded
   detecting --> disposed: page discarded
-  loading --> disposed: late engine deleted
+  loading --> disposed: abort model load
   unsupported --> disposed: page discarded
   failed --> disposed: page discarded
   disposed --> [*]
@@ -80,12 +80,11 @@ name, and maximum token allocation:
 - Model download size: 2,008,432,640 bytes
 - Model source: `litert-community/gemma-4-E2B-it-litert-lm`
 - Model revision: `b3ca0d2f076785a8f4b2219ddbd2bdb99954eae1`
-- Runtime: `@litert-lm/core@0.17.1` (the WASM URL derives from the exact package dependency)
+- Runtime: `@litert-lm/core` (the WASM URL uses the exact version pinned in `package.json`)
 - Maximum context allocation: 4,096 tokens
 
-The official Web API currently describes its JavaScript API as an Early Preview for WebGPU text
-input/output and lists E2B and E4B as supported web models. E2B is selected because it is the
-smaller supported distribution.
+This feature uses Gemma 4 E2B for text input and output on WebGPU. The engine receives the
+context limit as the top-level `maxNumTokens` option.
 
 ### 3.2. Capability Detection
 
@@ -115,17 +114,20 @@ current state immediately and every subsequent transition.
 | `failed`      | Detection or initialization failed         | `disposed`                                     |
 | `disposed`    | Disposal requested; engine access cleared  | terminal                                       |
 
-The transition table in source enforces the graph instead of relying on convention. Disposal is
-idempotent, clears engine access immediately, skips loading after pending detection, and deletes an
-engine returned by an already running load without publishing `ready`. The disposed state is
-published synchronously; the shared `dispose()` promise resolves after asynchronous cleanup.
+During `loading`, `onModelLoadProgress` updates the optional `progress` field with `loadedBytes`
+and, when known, `totalBytes`. The portrait stays busy until initialization finishes.
+
+`dispose()` publishes the terminal state immediately, clears engine access and signals cancellation
+of any pending model download. Late progress and abort errors cannot change the disposed state.
+If engine creation wins the race with cancellation, the controller calls `engine.close()` without
+publishing `ready`. Repeated disposal requests share the same cleanup promise.
 
 `page-lifecycle.ts` owns the independent page states `active`, `suspended`, `failed`, and `disposed`.
-A persisted `pagehide` cancels the career session and waits for conversation deletion and listener
+A persisted `pagehide` cancels the career session and waits for conversation cleanup and listener
 removal while retaining the engine. `pageshow` creates a fresh career controller after that cleanup.
 Serialized reconciliation and checks after asynchronous preparation prevent overlapping sessions,
 including rapid or repeated hide/show events. A non-persisted `pagehide` is terminal: pending
-initialization is invalidated, or active conversation cleanup finishes before engine deletion.
+initialization is invalidated, or active conversation cleanup finishes before engine cleanup.
 
 ### 3.4. Public API and Client Integration
 
@@ -178,14 +180,14 @@ tracking. Because the prompt is rebuilt for each loop iteration, every additiona
 change the model input while seconds remain one of the two displayed duration units; longer visits
 advance at the formatter's minute or hour resolution.
 
-Greedy sampling, a fixed 128-token output limit, and the fact-constrained prompt reduce output
-variance and bound generation. The system instruction requires the entire response in the requested
+Each conversation uses `systemMessage` for grounding instructions, `samplerConfig.type` for
+`SamplerType.GREEDY`, and `sessionConfig.maxOutputTokens` for the 128-token response limit. The system instruction requires the entire response in the requested
 language, forbids an English default, and treats visit data as tone context rather than factual
 grounding. A content-budget instruction prevents exhaustive record summaries: the model must choose
 one coherent angle and at most two supporting facts, omit unused fields, and produce exactly one
 complete sentence in each of two short paragraphs. Both system and user instructions require
 omission instead of beginning a thought that would be truncated by the output limit.
-`sendMessageStreaming()` chunks update an accumulated plain-text value. Because the LiteRT-LM stream
+`sendMessageStream()` chunks update an accumulated plain-text value. Because the LiteRT-LM stream
 does not expose whether generation stopped naturally or reached `maxOutputTokens`, the controller
 validates that final text ends in recognized sentence-ending punctuation. An incomplete first
 candidate restores the previously completed visible text and uses a distinct recovery prompt with
@@ -194,17 +196,17 @@ total attempts. A second incomplete candidate enters `failed` and is never accep
 output. After a validated response the controller retains the visible response for a randomized
 5,001-to-6,999-millisecond delay centered on 6,000 milliseconds, and then selects another topic.
 Generation does not begin while the greeting is hidden. If it becomes hidden during generation,
-the active conversation completes normally and is deleted before the controller enters `paused`;
+the active conversation completes normally and is closed before the controller enters `paused`;
 the conversation is not cancelled. If it becomes hidden during the repeat delay, only the abortable
 timer is stopped, its remaining whole-millisecond duration is retained explicitly, and that same
 duration resumes when the greeting is shown. `paused` distinguishes the finite
 `before-generation` and `waiting` phases, so no hidden timer or generation progression depends on
 implicit presentation state. Empty output and all failures restore the server-rendered greeting;
-leaving the page aborts either the active conversation or delay. Every conversation is deleted
+leaving the page aborts either the active conversation or delay. Every conversation is closed
 after completion, failure, or cancellation.
 
 `x-hello` receives `fallback`, `generating`, `paused`, or `waiting` presentation state. The career
-introduction controller selects LiteRT-LM's `sendMessageStreaming()` in its default `streaming`
+introduction controller selects LiteRT-LM's `sendMessageStream()` in its default `streaming`
 output mode and its non-streaming `sendMessage()` in `complete` mode. The client selects `complete`
 when `(prefers-reduced-motion: reduce)` matches and updates the controller's explicit mode when that
 media query changes. Each generation attempt snapshots the mode before invoking LiteRT-LM, so an
@@ -280,7 +282,7 @@ For reduced-motion output presentation:
   chunks in the presentation adapter. This still requests streaming generation and merely conceals
   its intermediate states after they cross the controller boundary.
 - **Fundamental solution:** Give the generation controller an explicit finite output mode and select
-  LiteRT-LM's official `sendMessage()` or `sendMessageStreaming()` API before each attempt. This
+  LiteRT-LM's official `sendMessage()` or `sendMessageStream()` API before each attempt. This
   resolves the root cause because reduced-motion operation does not create partial output states,
   while completion validation, pause, retry, cancellation, and cleanup remain shared and testable.
 
@@ -313,9 +315,13 @@ For visit-aware tone and language:
 This feature owns no application-managed persistent store. The source career record comes from the
 schema-validated, repository-local `cv.yaml` data pipeline. The visit start timestamp, preferred
 language snapshot, derived elapsed time, generated text, and conversation state exist only in
-memory and are not written to browser storage or an application backend. The model and engine reside
-in browser-managed network caches and process memory as determined by the browser and upstream
-libraries. No Cache API, IndexedDB, or local-storage policy is implemented.
+memory and are not written to browser storage or an application backend. The engine lives in memory.
+
+The application keeps [LiteRT-LM's default model cache](https://github.com/google-ai-edge/LiteRT-LM/tree/main/js/packages/core).
+In Chromium browsers with Storage Buckets support, LiteRT-LM stores model sections in the Cache
+API and downloads only missing sections. By default, LiteRT-LM requests persistent storage for
+the model cache. The browser decides whether to grant it. Closing the engine does not clear
+cached sections.
 
 ## 5. External Integrations / APIs
 
@@ -376,7 +382,7 @@ model. They verify:
 - idempotent single initialization;
 - the complete ready-state progression;
 - failure-state observability;
-- terminal engine disposal during detection or loading and exactly-once deletion;
+- progress updates, download cancellation, and exactly-once engine cleanup;
 - repeated bfcache restoration, rapid hide/show serialization, and conversation-before-engine cleanup;
 - suspension during asynchronous session preparation and no generation after page disposal;
 - exact runtime and model configuration;

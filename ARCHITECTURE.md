@@ -110,10 +110,9 @@ The application has no database, server-side state, authentication state, or app
 persistent browser store. The public CV is a repository-local YAML asset and is immutable at
 runtime; its JSON Schema is a build-time validation contract rather than a deployed data service.
 
-The Gemma model and LiteRT-LM engine reside in browser-managed network caches and process memory as
-determined by the browser and upstream libraries. The career introduction's visit timestamp,
-preferred-language snapshot, and generated output are ephemeral in-memory state. The application
-does not currently implement a Cache API, IndexedDB, or local-storage policy for them.
+LiteRT-LM uses the Cache API by default to reuse Gemma model sections in Chromium browsers
+with Storage Buckets support. The engine, visit timestamp, preferred language, conversations,
+and generated output remain in memory.
 
 ## 5. External Integrations / APIs
 

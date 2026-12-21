@@ -7,11 +7,16 @@ import {
   type LiteRtLmUnsupportedReason,
 } from "./feature-detection.js";
 
+interface ModelProgress {
+  loadedBytes: number;
+  totalBytes?: number | undefined;
+}
+
 export type LiteRtLmState =
   | { status: "idle" }
   | { status: "detecting" }
   | { reason: LiteRtLmUnsupportedReason; status: "unsupported" }
-  | { status: "loading" }
+  | { progress?: ModelProgress; status: "loading" }
   | { status: "ready" }
   | { error: Error; status: "failed" }
   | { status: "disposed" };
@@ -25,26 +30,37 @@ const allowedTransitions = {
   disposed: [],
   failed: ["disposed"],
   idle: ["detecting", "disposed"],
-  loading: ["disposed", "failed", "ready"],
+  loading: ["disposed", "failed", "loading", "ready"],
   ready: ["disposed"],
   unsupported: ["disposed"],
 } as const satisfies Record<LiteRtLmStatus, readonly LiteRtLmStatus[]>;
 
 export interface LiteRtLmControllerDependencies {
   detectSupport: () => Promise<LiteRtLmSupport>;
-  loadEngine: () => Promise<Engine>;
+  loadEngine: (options: {
+    signal: AbortSignal;
+    onModelLoadProgress: (progress: ModelProgress) => void;
+  }) => Promise<Engine>;
 }
 
-const loadConfiguredEngine = async (): Promise<Engine> => {
+export const loadGreedySamplerType = async () =>
+  (await import("@litert-lm/core")).SamplerType.GREEDY;
+
+const loadConfiguredEngine: LiteRtLmControllerDependencies["loadEngine"] = async ({
+  signal,
+  onModelLoadProgress,
+}) => {
   const { Backend, Engine, loadLiteRtLm } = await import("@litert-lm/core");
 
+  signal.throwIfAborted();
   await loadLiteRtLm(liteRtLmConfiguration.runtime.wasmUrl);
 
+  signal.throwIfAborted();
   return Engine.create({
     backend: Backend.GPU_ARTISAN,
-    mainExecutorSettings: {
-      maxNumTokens: liteRtLmConfiguration.runtime.maxNumTokens,
-    },
+    maxNumTokens: liteRtLmConfiguration.runtime.maxNumTokens,
+    onModelLoadProgress,
+    signal,
     model: liteRtLmConfiguration.model.url,
   });
 };
@@ -55,6 +71,7 @@ const defaultDependencies: LiteRtLmControllerDependencies = {
 };
 
 export class LiteRtLmController {
+  readonly #abortController = new AbortController();
   #dependencies: LiteRtLmControllerDependencies;
   #engine: Engine | undefined;
   #initialization: Promise<LiteRtLmState> | undefined;
@@ -85,10 +102,11 @@ export class LiteRtLmController {
     const engine = this.#engine;
     this.#engine = undefined;
     this.#disposal = Promise.resolve().then(async () => {
-      await engine?.delete();
+      await engine?.close();
       await this.#initialization;
     });
     this.#transition({ status: "disposed" });
+    this.#abortController.abort();
     this.#listeners.clear();
     return this.#disposal;
   }
@@ -121,16 +139,23 @@ export class LiteRtLmController {
 
     this.#transition({ status: "loading" });
 
+    if (this.#isDisposed()) return this.#state;
     let engine: Engine;
     try {
-      engine = await this.#dependencies.loadEngine();
+      engine = await this.#dependencies.loadEngine({
+        signal: this.#abortController.signal,
+        onModelLoadProgress: ({ loadedBytes, totalBytes }) => {
+          if (this.#state.status !== "loading") return;
+          this.#transition({ status: "loading", progress: { loadedBytes, totalBytes } });
+        },
+      });
     } catch (cause) {
       if (this.#isDisposed()) return this.#state;
       return this.#transition({ error: this.#toError(cause), status: "failed" });
     }
 
     if (this.#isDisposed()) {
-      await engine.delete();
+      await engine.close();
       return this.#state;
     }
     this.#engine = engine;

@@ -9,6 +9,32 @@ import { renderHome } from "../server/renderers/home.js";
 const projectRoot = new URL("../../", import.meta.url);
 
 describe("<x-portrait>", () => {
+  it("uses one configured Gravatar identity for the portrait and favicon", async () => {
+    const [documentHtml, environment, portraitSource, renderedHome] = await Promise.all([
+      readFile(new URL("src/pages/index.html", projectRoot), "utf8"),
+      readFile(new URL(".env", projectRoot), "utf8"),
+      readFile(new URL("src/components/portrait.ts", projectRoot), "utf8"),
+      renderHome(),
+    ]);
+    const hashMatch = environment.match(/^VITE_GRAVATAR_HASH=([a-f\d]{64})$/m);
+
+    assert.ok(hashMatch);
+
+    const gravatarHash = hashMatch[1];
+
+    assert.match(
+      documentHtml,
+      /href="https:\/\/gravatar\.com\/avatar\/%VITE_GRAVATAR_HASH%\?s=64&amp;r=g&amp;d=404"/,
+    );
+    assert.match(portraitSource, /import\.meta\.env\.VITE_GRAVATAR_HASH/);
+    assert.doesNotMatch(documentHtml, new RegExp(gravatarHash));
+    assert.doesNotMatch(portraitSource, new RegExp(gravatarHash));
+    assert.match(
+      renderedHome,
+      new RegExp(`src="https://gravatar\\.com/avatar/${gravatarHash}\\?s=200"`),
+    );
+  });
+
   it("bundles version-pinned accessible social icons", async () => {
     const [documentHtml, packageJson, portraitSource] = await Promise.all([
       readFile(new URL("src/pages/index.html", projectRoot), "utf8"),

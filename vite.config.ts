@@ -57,6 +57,7 @@ const litSsrDev = (): Plugin => ({
 
 export default defineConfig({
   root: pagesRoot,
+  envDir: projectRoot,
   appType: "mpa",
   publicDir: resolve(sourceRoot, "static"),
   server: {
